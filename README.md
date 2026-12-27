@@ -1,5 +1,7 @@
 # magpie-soniox-speech
 
+English | [简体中文](README.zh-CN.md)
+
 A **Magpie** provider plugin that serves **Soniox** as speech models —
 speech-to-text and text-to-speech — plus agent tools, a usage card and live
 model discovery.
@@ -185,15 +187,15 @@ tools MCP server):
   it), `account`. Saves the audio file (default `soniox-output/` in the
   home folder) and returns its path; audio up to 2 MB is also returned
   inline as an MCP audio part.
+- **`voices`** — `model`, `search`, `limit` (default 40, max 300),
+  `account`. Lists the model's shared voices and the project's cloned
+  voices (paged through both lists), with gender, accent, age, use cases,
+  styles and description.
 
 Local paths given to the tools must stay inside the home folder: an
 absolute path elsewhere, a `..` escape, a UNC/device name, or a symlink
 pointing out is refused before any request. The `outputDir` option in
 `plugins.json` is your own setting and resolves as given.
-- **`voices`** — `model`, `search`, `limit` (default 40, max 300),
-  `account`. Lists the model's shared voices and the project's cloned
-  voices (paged through both lists), with gender, accent, age, use cases,
-  styles and description.
 
 The tools read the key from `SONIOX_API_KEY`, else the signed-in magpie
 account from `plugin-auth.json` (`account` picks a named account such as

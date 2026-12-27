@@ -178,7 +178,7 @@ test("package: a magpie plugin with main index.mjs, no OpenCode entries", async 
   assert.equal(pkg.name, "magpie-soniox-speech")
   assert.equal(pkg.main, "./index.mjs")
   assert.equal(pkg.exports, undefined, "no OpenCode 2.x exports entry")
-  for (const f of ["index.mjs", "README.md"]) assert.ok(pkg.files.includes(f), `files has ${f}`)
+  for (const f of ["index.mjs", "README.md", "README.zh-CN.md"]) assert.ok(pkg.files.includes(f), `files has ${f}`)
   assert.equal(pkg.magpie.icon, "https://soniox.com/favicon.ico")
   assert.equal(pkg.scripts.test, "node --test")
   assert.ok(!pkg.keywords.some((k) => /opencode/i.test(k)))
