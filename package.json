@@ -1,0 +1,33 @@
+{
+  "name": "magpie-soniox-speech",
+  "version": "0.3.1",
+  "description": "Magpie provider plugin: Soniox speech-to-text (async REST, diarization, translation) and text-to-speech as speech/transcription models, with live model list, usage card and agent tools",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "soniox",
+    "speech-to-text",
+    "text-to-speech",
+    "stt",
+    "tts",
+    "speech"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT",
+  "magpie": {
+    "name": "Soniox Speech",
+    "icon": "https://soniox.com/favicon.ico",
+    "summary": {
+      "en": "Soniox STT and TTS served to every agent as Magpie speech/transcription models, plus transcribe/speak/voices tools",
+      "zh": "把 Soniox 的语音转文字和文字转语音接进 Magpie，给所有 Agent 用，并提供 transcribe / speak / voices 工具"
+    }
+  }
+}
