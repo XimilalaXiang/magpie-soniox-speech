@@ -1,6 +1,6 @@
 {
   "name": "magpie-soniox-speech",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Magpie provider plugin: Soniox speech-to-text (async REST, diarization, translation) and text-to-speech as speech/transcription models, with live model list, usage card and agent tools",
   "type": "module",
   "main": "./index.mjs",

@@ -29,7 +29,8 @@
 //                   magpie's plugin tools MCP server
 //   magpie.usage    reports the tools' calls to the usage ledger
 
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
+import { randomBytes } from "node:crypto"
+import { closeSync, constants as fsConstants, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
@@ -99,6 +100,9 @@ const RESPONSE_FORMATS = new Set(["json", "text", "verbose_json", "srt", "vtt"])
 // them at a time.
 const AUDIO_EXTENSIONS = new Set(["aac", "aiff", "amr", "asf", "flac", "mp3", "ogg", "wav", "webm", "m4a", "mp4"])
 const MAX_AUDIO_BYTES = 1_000_000_000
+// O_NOFOLLOW where the platform has it (not Windows); a final-component
+// symlink swapped in after the containment check then fails the open.
+const NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0
 
 const defaults = {
   sttModel: "stt-async-v6",
@@ -854,7 +858,10 @@ function homePath(homeDir, name) {
     try {
       realFound = realpathSync(found)
       break
-    } catch {
+    } catch (e) {
+      // Only a path that does not exist yet is walked up from; anything
+      // else (a symlink loop, no permission, a bad name) fails closed.
+      if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") throw outside()
       const up = dirname(found)
       if (up === found) throw outside()
       found = up
@@ -1528,20 +1535,32 @@ function buildHooks({ send, opts, auth, provider, config, readFlags, catalogFor,
           if (!AUDIO_EXTENSIONS.has(ext)) {
             throw new Error(`The file ${basename(path)} is not a supported audio file (${[...AUDIO_EXTENSIONS].join(", ")}).`)
           }
-          let size
+          // Open once, then check and read that same descriptor: the file
+          // cannot be swapped for another (or grow past the cap) between
+          // the containment check and the read.
+          let fd
           try {
-            size = statSync(real).size
+            fd = openSync(real, fsConstants.O_RDONLY | NOFOLLOW)
           } catch (e) {
             throw new Error(`Could not read the audio file ${path}: ${e?.code === "ENOENT" ? "no such file" : e?.message ?? e}`)
           }
-          if (size > MAX_AUDIO_BYTES) {
-            throw new Error(`The audio file ${path} is ${Math.ceil(size / 1e6)} MB: the transcribe tool reads at most ${MAX_AUDIO_BYTES / 1e6} MB at a time.`)
-          }
           let buf
           try {
-            buf = readFileSync(real)
-          } catch (e) {
-            throw new Error(`Could not read the audio file ${path}: ${e?.message ?? e}`)
+            const st = fstatSync(fd)
+            if (!st.isFile()) throw new Error(`The audio file ${path} is not a regular file.`)
+            if (st.size > MAX_AUDIO_BYTES) {
+              throw new Error(`The audio file ${path} is ${Math.ceil(st.size / 1e6)} MB: the transcribe tool reads at most ${MAX_AUDIO_BYTES / 1e6} MB at a time.`)
+            }
+            buf = Buffer.alloc(st.size)
+            let off = 0
+            while (off < st.size) {
+              const n = readSync(fd, buf, off, st.size - off, null)
+              if (!n) break
+              off += n
+            }
+            if (off !== st.size) buf = buf.subarray(0, off)
+          } finally {
+            closeSync(fd)
           }
           if (!buf.length) throw new Error(`The audio file ${path} is empty.`)
           job.blob = new Blob([buf])
@@ -1587,7 +1606,7 @@ function buildHooks({ send, opts, auth, provider, config, readFlags, catalogFor,
         // The agent's output_dir stays inside the home folder; the plugin's
         // own outputDir option is the user's and resolves as given.
         const dirArg = typeof args?.output_dir === "string" && args.output_dir.trim() ? args.output_dir.trim() : ""
-        const dir = dirArg ? homePath(home(), dirArg).path : resolve(home(), opts.outputDir)
+        if (dirArg) homePath(home(), dirArg)
         let cat = peekCatalog(key)
         if (!cat && flags.reduceSilence) cat = await catalogFor(key, ctx?.abort).catch(() => null)
         const body = {
@@ -1600,13 +1619,22 @@ function buildHooks({ send, opts, auth, provider, config, readFlags, catalogFor,
         }
         try {
           const out = await ttsRequest(send, key, opts, flags, cat, body, ctx?.abort)
+          // Resolve again after the wait: a folder checked before the TTS
+          // call can change while it is in flight. Create and write under
+          // the symlink-resolved path, and refuse a link now pointing out.
+          const dir = dirArg ? homePath(home(), dirArg).real : resolve(home(), opts.outputDir)
           mkdirSync(dir, { recursive: true })
+          const outDir = realpathSync(dir)
+          if (dirArg && !isWithin(realpathSync(resolve(home())), outDir)) {
+            throw new Error(`${dirArg} is outside the home folder (${resolve(home())}); keep local paths inside it`)
+          }
           const stampText = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-")
-          const rand = Math.random().toString(36).slice(2, 6)
+          const rand = randomBytes(2).toString("hex")
           const ext = out.format.startsWith("pcm_") ? "pcm" : out.format
-          const path = join(dir, `soniox-tts-${stampText}-${rand}.${ext}`)
+          const path = join(outDir, `soniox-tts-${stampText}-${rand}.${ext}`)
           const buf = Buffer.from(out.bytes)
-          writeFileSync(path, buf)
+          // wx: create a new file; never follow a planted symlink or overwrite one.
+          writeFileSync(path, buf, { flag: "wx" })
           reportHost({ kind: "tts", model: SPEAKER, status: 200, ms: Date.now() - started })
           const summary = { file: path, bytes: buf.length, format: out.format, mime: out.mime, model: out.model, voice: out.voice, language: out.language }
           const result = { output: JSON.stringify({ ...summary, note: `Saved the speech audio to ${path}` }, null, 2) }
