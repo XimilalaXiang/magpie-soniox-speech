@@ -172,16 +172,24 @@ marking anything.
 Three tools are registered for every agent (also served by Magpie's plugin
 tools MCP server):
 
-- **`transcribe`** — `file` (local path, relative paths resolve from the
-  home folder; an http(s) URL in `file` is treated as a URL) or `url`
-  (public audio URL), `model`, `language`, `languages[]`, `translate_to`,
-  `diarize`, `context`, `response_format` (`text` default, `json`, `srt`,
-  `vtt`, `verbose_json`), `account`. Returns the transcript.
+- **`transcribe`** — `file` (a local audio/video file inside the home
+  folder — aac, aiff, amr, asf, flac, mp3, ogg, wav, webm, m4a, mp4, at
+  most 1 GB; relative paths resolve from the home folder; an http(s) URL
+  in `file` is treated as a URL) or `url` (public audio URL), `model`,
+  `language`, `languages[]`, `translate_to`, `diarize`, `context`,
+  `response_format` (`text` default, `json`, `srt`, `vtt`,
+  `verbose_json`), `account`. Returns the transcript.
 - **`speak`** — `text` (≤5000 chars), `voice`, `language`, `format`
   (`mp3` default, `wav`, `opus`, `aac`, `flac`, `pcm`), `speed` (0.7–1.3),
-  `model`, `output_dir`, `account`. Saves the audio file (default
-  `soniox-output/` in the home folder) and returns its path; audio up to
-  2 MB is also returned inline as an MCP audio part.
+  `model`, `output_dir` (relative to the home folder, must stay inside
+  it), `account`. Saves the audio file (default `soniox-output/` in the
+  home folder) and returns its path; audio up to 2 MB is also returned
+  inline as an MCP audio part.
+
+Local paths given to the tools must stay inside the home folder: an
+absolute path elsewhere, a `..` escape, a UNC/device name, or a symlink
+pointing out is refused before any request. The `outputDir` option in
+`plugins.json` is your own setting and resolves as given.
 - **`voices`** — `model`, `search`, `limit` (default 40, max 300),
   `account`. Lists the model's shared voices and the project's cloned
   voices (paged through both lists), with gender, accent, age, use cases,
@@ -195,7 +203,7 @@ account from `plugin-auth.json` (`account` picks a named account such as
 ## Development
 
 ```bash
-node --test        # 52 tests, mock fetches only — no network, no real key
+node --test        # 53 tests, mock fetches only — no network, no real key
 ```
 
 MIT

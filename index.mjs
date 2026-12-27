@@ -29,9 +29,9 @@
 //                   magpie's plugin tools MCP server
 //   magpie.usage    reports the tools' calls to the usage ledger
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, join, resolve } from "node:path"
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
 const PROVIDER = "soniox"
 const STT_BASE = "https://api.soniox.com/v1"
@@ -92,6 +92,13 @@ const OPENAI_VOICES = new Set([
 const OPENAI_TTS_MODELS = new Set(["tts-1", "tts-1-hd", "gpt-4o-mini-tts"])
 
 const RESPONSE_FORMATS = new Set(["json", "text", "verbose_json", "srt", "vtt"])
+
+// The audio and video formats Soniox transcribes from an uploaded file
+// (docs: /stt/async/async-transcription#audio-formats). The transcribe
+// tool only reads files with one of these extensions, and at most 1 GB of
+// them at a time.
+const AUDIO_EXTENSIONS = new Set(["aac", "aiff", "amr", "asf", "flac", "mp3", "ogg", "wav", "webm", "m4a", "mp4"])
+const MAX_AUDIO_BYTES = 1_000_000_000
 
 const defaults = {
   sttModel: "stt-async-v6",
@@ -793,19 +800,69 @@ function wordsOf(tokens) {
 
 // cleanHints folds the language fields (language, languages[],
 // language_hints[]) into Soniox's language_hints: distinct, non-empty,
-// at most 100.
+// at most 100. It stops at 100 while scanning, so a huge list costs one
+// pass and no quadratic membership checks.
 function cleanHints(...lists) {
   const out = []
+  const seen = new Set()
+  const add = (s) => {
+    if (!s || seen.has(s) || out.length >= 100) return
+    seen.add(s)
+    out.push(s)
+  }
   for (const list of lists) {
+    if (out.length >= 100) break
     for (const item of Array.isArray(list) ? list : [list]) {
+      if (out.length >= 100) break
       if (typeof item !== "string") continue
       for (const part of item.split(",")) {
-        const s = part.trim()
-        if (s && !out.includes(s)) out.push(s)
+        add(part.trim())
+        if (out.length >= 100) break
       }
     }
   }
-  return out.slice(0, 100)
+  return out
+}
+
+// isWithin says whether target is base itself or a path below it (a
+// lexical check on already-resolved paths).
+function isWithin(base, target) {
+  const rel = relative(base, target)
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`))
+}
+
+// homePath resolves a tool-supplied path from the home folder and refuses
+// one that leaves it: an absolute path elsewhere, a ".." escape, a UNC or
+// device name, or a symlink that points out. Symlinks on the existing part
+// of the path are resolved first, so a folder that does not exist yet is
+// judged by where it would really be created. It answers the resolved path
+// and the symlink-resolved one.
+function homePath(homeDir, name) {
+  const base = resolve(homeDir)
+  const target = resolve(base, name)
+  const outside = () => new Error(`${name} is outside the home folder (${base}); keep local paths inside it`)
+  if (!isWithin(base, target)) throw outside()
+  let realBase
+  try {
+    realBase = realpathSync(base)
+  } catch {
+    throw outside()
+  }
+  let found = target
+  let realFound = null
+  for (;;) {
+    try {
+      realFound = realpathSync(found)
+      break
+    } catch {
+      const up = dirname(found)
+      if (up === found) throw outside()
+      found = up
+    }
+  }
+  const real = resolve(realFound, relative(found, target))
+  if (!isWithin(realBase, real)) throw outside()
+  return { path: target, real }
 }
 
 function strField(form, name) {
@@ -1427,7 +1484,7 @@ function buildHooks({ send, opts, auth, provider, config, readFlags, catalogFor,
         file: {
           type: "string",
           description:
-            "Path to a local audio or video file (aac, aiff, amr, asf, flac, mp3, ogg, wav, webm, m4a, mp4). " +
+            "Path to a local audio or video file inside your home folder (aac, aiff, amr, asf, flac, mp3, ogg, wav, webm, m4a, mp4). " +
             "Relative paths resolve from your home folder.",
         },
         url: { type: "string", description: "Public http(s) URL of the audio to transcribe, instead of a local file." },
@@ -1466,12 +1523,25 @@ function buildHooks({ send, opts, auth, provider, config, readFlags, catalogFor,
         if (url || /^https?:\/\//i.test(file)) {
           job.audioUrl = url || file
         } else {
-          const path = resolve(home(), file)
-          let buf
+          const { path, real } = homePath(home(), file)
+          const ext = extname(real).slice(1).toLowerCase()
+          if (!AUDIO_EXTENSIONS.has(ext)) {
+            throw new Error(`The file ${basename(path)} is not a supported audio file (${[...AUDIO_EXTENSIONS].join(", ")}).`)
+          }
+          let size
           try {
-            buf = readFileSync(path)
+            size = statSync(real).size
           } catch (e) {
             throw new Error(`Could not read the audio file ${path}: ${e?.code === "ENOENT" ? "no such file" : e?.message ?? e}`)
+          }
+          if (size > MAX_AUDIO_BYTES) {
+            throw new Error(`The audio file ${path} is ${Math.ceil(size / 1e6)} MB: the transcribe tool reads at most ${MAX_AUDIO_BYTES / 1e6} MB at a time.`)
+          }
+          let buf
+          try {
+            buf = readFileSync(real)
+          } catch (e) {
+            throw new Error(`Could not read the audio file ${path}: ${e?.message ?? e}`)
           }
           if (!buf.length) throw new Error(`The audio file ${path} is empty.`)
           job.blob = new Blob([buf])
@@ -1506,7 +1576,7 @@ function buildHooks({ send, opts, auth, provider, config, readFlags, catalogFor,
         format: { type: "string", enum: ["mp3", "wav", "opus", "aac", "flac", "pcm"], description: "Audio format (default mp3)." },
         speed: { type: "number", minimum: 0.7, maximum: 1.3, description: "Speaking rate from 0.7 to 1.3 (1.0 is normal)." },
         model: { type: "string", description: "Soniox TTS model, e.g. tts-rt-v2 (default: the plugin's ttsModel setting)." },
-        output_dir: { type: "string", description: "Folder to save the audio in, absolute or relative (default: soniox-output in your home folder)." },
+        output_dir: { type: "string", description: "Folder to save the audio in, relative to your home folder (must stay inside it; default: soniox-output in your home folder)." },
         account: ACCOUNT,
       },
       required: ["text"],
@@ -1514,6 +1584,10 @@ function buildHooks({ send, opts, auth, provider, config, readFlags, catalogFor,
         const started = Date.now()
         const { key } = keyFor(args?.account)
         const flags = readFlags()
+        // The agent's output_dir stays inside the home folder; the plugin's
+        // own outputDir option is the user's and resolves as given.
+        const dirArg = typeof args?.output_dir === "string" && args.output_dir.trim() ? args.output_dir.trim() : ""
+        const dir = dirArg ? homePath(home(), dirArg).path : resolve(home(), opts.outputDir)
         let cat = peekCatalog(key)
         if (!cat && flags.reduceSilence) cat = await catalogFor(key, ctx?.abort).catch(() => null)
         const body = {
@@ -1526,8 +1600,6 @@ function buildHooks({ send, opts, auth, provider, config, readFlags, catalogFor,
         }
         try {
           const out = await ttsRequest(send, key, opts, flags, cat, body, ctx?.abort)
-          const dirName = typeof args?.output_dir === "string" && args.output_dir.trim() ? args.output_dir.trim() : opts.outputDir
-          const dir = resolve(home(), dirName)
           mkdirSync(dir, { recursive: true })
           const stampText = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-")
           const rand = Math.random().toString(36).slice(2, 6)

@@ -1149,9 +1149,9 @@ test("speak tool: saves the audio, returns it inline when small, and reports usa
     const input = { magpie: { usage: (prov, call) => sent.push([prov, call]) } }
     const bytes = new Uint8Array([0x49, 0x44, 0x33, 1, 2, 3])
     const { p: p2, calls: calls2 } = await wired((call) => (call.url === "https://tts-rt.soniox.com/tts" ? new Response(bytes, { status: 200, headers: { "content-type": "audio/mpeg" } }) : { status: 404, body: {} }), { input })
-    const out = await withEnv("SONIOX_API_KEY", "tool-key", () =>
+    const out = await withEnv("HOME", dir, () => withEnv("SONIOX_API_KEY", "tool-key", () =>
       p2.tool.speak.execute({ text: "Hello there", voice: "Maya", language: "en", format: "mp3", output_dir: dir }, { directory: dir, abort: new AbortController().signal }),
-    )
+    ))
     const summary = JSON.parse(out.output)
     assert.equal(summary.format, "mp3")
     assert.equal(summary.mime, "audio/mpeg")
@@ -1191,13 +1191,13 @@ test("speak tool: saves the audio, returns it inline when small, and reports usa
     assert.equal(JSON.parse(calls3[0].body).voice, "Maya")
     assert.equal(JSON.parse(calls3[0].body).language, "zh")
     // pcm saves with a .pcm extension
-    const out4 = await withEnv("SONIOX_API_KEY", "tool-key", () => p3.tool.speak.execute({ text: "Hi", format: "pcm", output_dir: dir }, {}))
+    const out4 = await withEnv("HOME", dir, () => withEnv("SONIOX_API_KEY", "tool-key", () => p3.tool.speak.execute({ text: "Hi", format: "pcm", output_dir: dir }, {})))
     assert.ok(JSON.parse(out4.output).file.endsWith(".pcm"))
     assert.equal(JSON.parse(out4.output).format, "pcm_s16le")
     // big audio is not inlined
     const big = new Uint8Array(2_000_001)
     const { p: p5 } = await wired((call) => (call.url === "https://tts-rt.soniox.com/tts" ? new Response(big, { status: 200, headers: { "content-type": "audio/mpeg" } }) : { status: 404, body: {} }))
-    const out5 = await withEnv("SONIOX_API_KEY", "tool-key", () => p5.tool.speak.execute({ text: "Hi", output_dir: dir }, {}))
+    const out5 = await withEnv("HOME", dir, () => withEnv("SONIOX_API_KEY", "tool-key", () => p5.tool.speak.execute({ text: "Hi", output_dir: dir }, {})))
     assert.equal(out5.content, undefined)
     assert.equal(JSON.parse(out5.output).bytes, 2_000_001)
   } finally {
@@ -1210,7 +1210,7 @@ test("speak tool: a refusal is thrown with Soniox's words and reported as the ca
   const input = { magpie: { usage: (prov, call) => sent.push([prov, call]) } }
   const { p } = await wired(() => ({ status: 401, body: { error_code: 401, error_type: "unauthenticated", error_message: "Invalid API key" } }), { input })
   await assert.rejects(
-    withEnv("SONIOX_API_KEY", "tool-key", () => p.tool.speak.execute({ text: "Hi", output_dir: tmpdir() }, { directory: tmpdir() })),
+    withEnv("SONIOX_API_KEY", "tool-key", () => p.tool.speak.execute({ text: "Hi" }, { directory: tmpdir() })),
     /Invalid API key.*create a key/,
   )
   assert.equal(sent.length, 1)
@@ -1250,6 +1250,33 @@ test("transcribe tool: a local file resolves from the home folder; args reach So
     await assert.rejects(run({ file: "empty.wav" }), /is empty/)
     await assert.rejects(run({ file: "clip.wav", response_format: "xml" }), /response_format is one of/)
     await assert.rejects(run({ file: "clip.wav", url: "https://example.com/a.mp3" }), /not both/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("tools: local paths stay inside the home folder and local files are supported audio formats", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "soniox-tools-"))
+  try {
+    writeFileSync(join(dir, "notes.txt"), "not audio")
+    writeFileSync(join(dir, "clip.wav"), Buffer.from([1, 2, 3]))
+    const { p, calls } = await wired(catalogMock)
+    const inHome = (fn) => withEnv("HOME", dir, () => withEnv("SONIOX_API_KEY", "tool-key", fn))
+    const transcribe = (args) => inHome(() => p.tool.transcribe.execute(args, {}))
+    const speak = (args) => inHome(() => p.tool.speak.execute(args, {}))
+
+    // escapes, paths elsewhere, and non-audio files are refused before any request
+    await assert.rejects(transcribe({ file: "../clip.wav" }), /outside the home folder/)
+    await assert.rejects(transcribe({ file: join(tmpdir(), "outside.wav") }), /outside the home folder/)
+    await assert.rejects(transcribe({ file: "notes.txt" }), /not a supported audio file/)
+    await assert.rejects(speak({ text: "Hi", output_dir: "../escape" }), /outside the home folder/)
+    await assert.rejects(speak({ text: "Hi", output_dir: tmpdir() }), /outside the home folder/)
+    assert.equal(calls.length, 0)
+    assert.equal(existsSync(join(dir, "..", "escape")), false)
+
+    // a relative output_dir inside the home folder works
+    const out = await speak({ text: "Hi", output_dir: "made/audio" })
+    assert.equal(dirname(JSON.parse(out.output).file), join(dir, "made", "audio"))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
