@@ -38,8 +38,8 @@ magpie plugin login soniox                 # 提示输入 Soniox API key
 - `input` 最多 5000 字符（Soniox 的限制；一次请求最多生成 2 分钟音频）。更长的文本会收到带说明的 400。
 - `voice`：Soniox 的 voice id（如 `Maya`、`Daniel`）原样透传，目录已知时会按模型的 voice 列表匹配大小写；OpenAI 的 voice 名（`alloy`、`nova` 等）或省略 voice 时使用 `defaultVoice`。
 - `language`：ISO 语言代码；缺省时用 `defaultLanguage`。
-- `response_format`：`mp3`（默认）、`wav`、`pcm`（`pcm_s16le`）、`opus`、`aac`、`flac`，以及 Soniox 自己的名字（`pcm_f32le`、`pcm_mulaw`、`pcm_alaw`）。`sample_rate` 和 `bitrate` 来自选项，会被挪到该格式接受的最接近值（例如 mp3 为 16–48 kHz、32–320 kbps；wav/flac/pcm 不带 bitrate；mulaw/alaw 只支持 8 kHz）。
-- `speed`：被钳制在模型的 `speed_min`/`speed_max`（0.7–1.3）内。
+- `response_format`：`mp3`（默认）、`wav`、`pcm`（`pcm_s16le`）、`opus`、`aac`、`flac`，以及 Soniox 自己的名字（`pcm_f32le`、`pcm_mulaw`、`pcm_alaw`）。选项里设置了 `sample_rate` 或 `bitrate` 时，会被挪到该格式接受的最接近值（例如 mp3 为 16–48 kHz、32–320 kbps；wav/flac/pcm 不带 bitrate；mulaw/alaw 只支持 8 kHz）。两者都没设置时，发送各格式自己的默认值（opus 为 64 kbps，mp3 和 aac 为 128 kbps）。
+- `speed`：被钳制在模型的 `speed_min`/`speed_max`（0.7–1.3）内。不支持调速的模型（`supports_speed_adjustment: false`）不会被要求调速：请求会收到说明原因的 400。
 - `stream_format: "sse"` 会被拒绝（Soniox 一次性返回整段音频）；省略它或用 `"audio"`。
 
 ## 语音转文字（`/v1/audio/transcriptions`、`/v1/audio/translations`）
@@ -116,7 +116,7 @@ Soniox 的拒绝会转换成 OpenAI 形状的 `{"error": {message, type, code}}`
 ## 开发
 
 ```bash
-node --test        # 53 个测试，全部 mock fetch——不联网、不需要真实 key
+node --test        # 54 个测试，全部 mock fetch——不联网、不需要真实 key
 ```
 
 MIT

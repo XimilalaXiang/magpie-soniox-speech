@@ -62,17 +62,18 @@ const SPEECH_FORMATS = {
 
 // The sample rates and bitrates Soniox documents for each TTS format
 // (docs.soniox.com/tts/concepts/audio-formats). A requested rate or
-// bitrate is moved to the nearest one the format takes.
+// bitrate is moved to the nearest one the format takes. `rate` and
+// `bitrate` are what Soniox uses when a request names neither.
 const AUDIO_CAPS = {
-  mp3: { rates: [16000, 24000, 32000, 44100, 48000], bitrates: [32000, 64000, 96000, 128000, 192000, 256000, 320000] },
-  opus: { rates: [8000, 16000, 24000, 48000], bitrates: [16000, 32000, 64000, 96000, 128000, 256000] },
-  aac: { rates: [16000, 24000, 44100, 48000], bitrates: [32000, 64000, 96000, 128000, 192000, 256000, 320000] },
-  wav: { rates: [8000, 16000, 24000, 44100, 48000] },
-  pcm_s16le: { rates: [8000, 16000, 24000, 44100, 48000] },
-  pcm_f32le: { rates: [8000, 16000, 24000, 44100, 48000] },
-  pcm_mulaw: { rates: [8000] },
-  pcm_alaw: { rates: [8000] },
-  flac: { rates: [16000, 24000, 44100, 48000] },
+  mp3: { rates: [16000, 24000, 32000, 44100, 48000], bitrates: [32000, 64000, 96000, 128000, 192000, 256000, 320000], rate: 24000, bitrate: 128000 },
+  opus: { rates: [8000, 16000, 24000, 48000], bitrates: [16000, 32000, 64000, 96000, 128000, 256000], rate: 24000, bitrate: 64000 },
+  aac: { rates: [16000, 24000, 44100, 48000], bitrates: [32000, 64000, 96000, 128000, 192000, 256000, 320000], rate: 24000, bitrate: 128000 },
+  wav: { rates: [8000, 16000, 24000, 44100, 48000], rate: 24000 },
+  pcm_s16le: { rates: [8000, 16000, 24000, 44100, 48000], rate: 24000 },
+  pcm_f32le: { rates: [8000, 16000, 24000, 44100, 48000], rate: 24000 },
+  pcm_mulaw: { rates: [8000], rate: 8000 },
+  pcm_alaw: { rates: [8000], rate: 8000 },
+  flac: { rates: [16000, 24000, 44100, 48000], rate: 24000 },
 }
 
 // Soniox TTS reads at most 5000 characters and makes at most 2 minutes of
@@ -254,6 +255,11 @@ function resolveOpts(raw) {
   for (const key of ["pollIntervalMs", "pollTimeoutMs", "requestTimeoutMs", "uploadTimeoutMs", "ttsTimeoutMs", "catalogTtlMs", "usageTimeoutMs", "sampleRate", "bitrate"]) {
     o[key] = positive(o[key], defaults[key], key === "pollIntervalMs" ? 10 : key === "pollTimeoutMs" ? 50 : 1)
   }
+  // Whether the options named the audio's rate and bitrate themselves:
+  // unnamed, each TTS format's own default is sent (opus is 64000 bps,
+  // mp3 and aac 128000), not one rate and bitrate for every format.
+  o.setRate = !!(raw && typeof raw === "object" && Number.isFinite(Number(raw.sampleRate)) && Number(raw.sampleRate) >= 1)
+  o.setBitrate = !!(raw && typeof raw === "object" && Number.isFinite(Number(raw.bitrate)) && Number(raw.bitrate) >= 1)
   for (const key of ["ttsModel", "sttModel", "defaultVoice", "defaultLanguage", "outputDir"]) {
     o[key] = typeof o[key] === "string" && o[key].trim() ? o[key].trim() : defaults[key]
   }
@@ -450,15 +456,16 @@ function sttModelOf(requested, opts) {
   if (!asked || asked === LISTENER) return opts.sttModel
   const rest = asked.startsWith("soniox-") ? asked.slice("soniox-".length) : asked
   if (!rest || rest === "transcribe") return opts.sttModel
-  if (rest.startsWith("stt-async-")) return rest
-  if (rest.startsWith("transcribe-")) {
+  let model = ""
+  if (rest.startsWith("stt-async-")) model = rest
+  else if (rest.startsWith("transcribe-")) {
     const tail = rest.slice("transcribe-".length)
-    if (!tail) return opts.sttModel
-    if (tail.startsWith("stt-async-")) return tail
-    if (tail.startsWith("async-")) return `stt-${tail}`
-    return `stt-async-${tail}`
-  }
-  return opts.sttModel
+    model = !tail ? opts.sttModel : tail.startsWith("stt-async-") ? tail : tail.startsWith("async-") ? `stt-${tail}` : `stt-async-${tail}`
+  } else return opts.sttModel
+  // A model id is letters, digits, dashes and dots (stt-async-v6,
+  // stt-async-v6-2026-02-01); anything else in what was asked names no
+  // model of Soniox's, and the configured one is asked for instead.
+  return /^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(model) ? model : opts.sttModel
 }
 
 // ---- the account's models ----------------------------------------------------
@@ -610,15 +617,22 @@ function ttsPayload(body, opts, flags, catalog) {
 
   const payload = { model, language, voice, audio_format: audioFormat, text: body.input }
   const caps = AUDIO_CAPS[audioFormat] ?? {}
-  const rate = nearest(caps.rates, opts.sampleRate)
-  if (rate) payload.sample_rate = rate
-  if (caps.bitrates) payload.bitrate = nearest(caps.bitrates, opts.bitrate) ?? 128000
+  // A rate or bitrate the options name is moved to the nearest one the
+  // format takes; unnamed, the format's own default is sent as it is.
+  payload.sample_rate = opts.setRate ? nearest(caps.rates, opts.sampleRate) : caps.rate
+  if (caps.bitrates) payload.bitrate = opts.setBitrate ? nearest(caps.bitrates, opts.bitrate) : caps.bitrate
 
+  // speed only goes when the request asks for one and the model can take
+  // it: a model whose catalog row says it can't (supports_speed_adjustment
+  // false, its speed_min and speed_max null) refuses it.
   const speed = Number(body.speed)
-  if (Number.isFinite(speed) && speed > 0) {
+  const adjustable = !info || info.supports_speed_adjustment !== false
+  if (Number.isFinite(speed) && speed > 0 && adjustable) {
     const least = positive(info?.speed_min, SPEED_LEAST, 0.01)
     const most = Math.max(least, positive(info?.speed_max, SPEED_MOST, 0.01))
     payload.speed = Math.min(most, Math.max(least, speed))
+  } else if (Number.isFinite(speed) && speed > 0) {
+    throw new SonioxError(400, `Soniox model ${model} does not adjust its speaking speed: leave "speed" off or pick a model that does`)
   }
 
   if (flags?.reduceSilence) {
@@ -1342,9 +1356,16 @@ function createPlugin({ fetchImpl = globalThis.fetch, input: hostInput = {}, opt
       if (route === "speech") {
         const flags = readFlags()
         let cat = peekCatalog(key)
-        // reduce_silence has to be checked against the model's
-        // capabilities, which only the catalog knows; that switch pays one
-        // catalog read when the cache is cold.
+        // The catalog knows the model's voices (their letter case) and
+        // what it supports (speed, reduce_silence). Magpie fills the
+        // cache when it asks for the account's models (sign-in, reload, a
+        // switch change, and building an account's request), and it is
+        // used here whenever it is there. A cold cache costs a request
+        // nothing: nothing is read for the catalog's sake alone, except
+        // under reduce_silence, which a model without support refuses,
+        // and the refusal is better made here, with what to do about it.
+        // (So the first request after a start without the models hook
+        // sends a voice as it was spelled: Soniox takes either case.)
         if (!cat && flags.reduceSilence) cat = await catalogFor(key, req.signal).catch(() => null)
         return await speakRequest({ send, key, opts, flags, catalog: cat, req })
       }

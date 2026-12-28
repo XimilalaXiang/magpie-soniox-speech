@@ -304,8 +304,16 @@ test("ttsPayload: formats map to Soniox formats and snap rate and bitrate", () =
   const opus = I.ttsPayload({ input: "x", response_format: "opus" }, I.resolveOpts({}), {}, null)
   assert.equal(opus.payload.audio_format, "opus")
   assert.equal(opus.mime, "audio/opus")
-  assert.equal(opus.payload.bitrate, 128000)
+  // opus's own default is 64000 bps; mp3's and aac's is 128000
+  assert.equal(opus.payload.bitrate, 64000, "unnamed, a format's own default bitrate goes, not mp3's")
   assert.equal(opus.payload.sample_rate, 24000)
+  assert.equal(I.ttsPayload({ input: "x", response_format: "mp3" }, I.resolveOpts({}), {}, null).payload.bitrate, 128000)
+  assert.equal(I.ttsPayload({ input: "x", response_format: "aac" }, I.resolveOpts({}), {}, null).payload.bitrate, 128000)
+  // a bitrate the options name still moves to the nearest one it takes
+  assert.equal(I.ttsPayload({ input: "x", response_format: "opus" }, I.resolveOpts({ bitrate: 50000 }), {}, null).payload.bitrate, 64000)
+  assert.equal(I.ttsPayload({ input: "x", response_format: "opus" }, I.resolveOpts({ bitrate: 128000 }), {}, null).payload.bitrate, 128000)
+  // and a sample rate the options name likewise
+  assert.equal(I.ttsPayload({ input: "x", response_format: "opus" }, I.resolveOpts({ sampleRate: 44100 }), {}, null).payload.sample_rate, 48000)
   const flac = I.ttsPayload({ input: "x", response_format: "flac" }, I.resolveOpts({ sampleRate: 8000 }), {}, null)
   assert.equal(flac.payload.audio_format, "flac")
   assert.equal(flac.payload.sample_rate, 16000)
@@ -323,6 +331,33 @@ test("ttsPayload: catalog canonicalizes voice case and narrows speed", () => {
   assert.equal(I.ttsPayload({ input: "x", voice: "daniel", model: "tts-rt-v1" }, opts, {}, cat).payload.voice, "daniel", "other models keep the voice as given")
   assert.equal(I.ttsPayload({ input: "x", speed: 2 }, opts, {}, cat).payload.speed, 1.2)
   assert.equal(I.ttsPayload({ input: "x", speed: 0.5 }, opts, {}, cat).payload.speed, 0.8)
+})
+
+test("ttsPayload: a model that can't adjust its speed is not asked to", () => {
+  const opts = I.resolveOpts({})
+  // Soniox lists speed_min and speed_max as null for such a model, and
+  // says so in supports_speed_adjustment
+  const fixed = { tts: [{ id: "tts-rt-v3", voices: [{ id: "Ann" }], supports_speed_adjustment: false, speed_min: null, speed_max: null, supports_silence_reduction: false }], stt: [] }
+  const status = (fn) => {
+    try {
+      fn()
+    } catch (e) {
+      return e.status
+    }
+    return 0
+  }
+  // before, the nulls read as 0 and a speed of 1 was sent anyway
+  assert.equal(status(() => I.ttsPayload({ input: "x", model: "tts-rt-v3", speed: 1.2 }, opts, {}, fixed)), 400)
+  assert.match(
+    (() => { try { I.ttsPayload({ input: "x", model: "tts-rt-v3", speed: 1.2 }, opts, {}, fixed) } catch (e) { return e.message } })(),
+    /does not adjust its speaking speed/,
+  )
+  assert.equal("speed" in I.ttsPayload({ input: "x", model: "tts-rt-v3" }, opts, {}, fixed).payload, false, "no speed asked for: none sent")
+  // another model's row doesn't speak for this one
+  assert.equal(I.ttsPayload({ input: "x", model: "tts-rt-v2", speed: 1.1 }, opts, {}, fixed).payload.speed, 1.1)
+  // a catalog that doesn't say (an older row) is trusted as before
+  const silent = { tts: [{ id: "tts-rt-v3", voices: [], speed_min: 0.7, speed_max: 1.3 }], stt: [] }
+  assert.equal(I.ttsPayload({ input: "x", model: "tts-rt-v3", speed: 1.1 }, opts, {}, silent).payload.speed, 1.1)
 })
 
 test("ttsPayload: refuses what Soniox can't take", () => {
@@ -373,7 +408,7 @@ test("speech route: speaks through Soniox's /tts and returns the audio bytes", a
   assert.match(call.headers.get("accept"), /audio\/\*/)
   assert.deepEqual(JSON.parse(call.body), {
     model: "tts-rt-v2", language: "zh", voice: "Maya", audio_format: "opus", text: "Hi there",
-    sample_rate: 24000, bitrate: 128000, speed: 1.3,
+    sample_rate: 24000, bitrate: 64000, speed: 1.3,
   })
 })
 
@@ -486,8 +521,9 @@ test("speech route: bad requests and other routes are refused before reaching So
   assert.equal(calls.length, 0)
 })
 
-test("speech route: the reduce_silence switch reads the catalog only when needed", async () => {
-  // cold cache + switch on: one catalog read, then the TTS call
+test("speech route: a catalog magpie filled is used; a cold one costs the request nothing", async () => {
+  // reduce_silence has to be checked against the model before the call:
+  // cold cache + switch on waits for one catalog read, then the TTS call
   const input = { magpie: { option: (prov, key) => (key === "reduce_silence" ? true : undefined) } }
   const { fetch, calls } = await wired(catalogMock, { input })
   const res = await fetch(speakRequest({ input: "x" }))
@@ -498,10 +534,30 @@ test("speech route: the reduce_silence switch reads the catalog only when needed
   // cached now: the next call skips the catalog
   await fetch(speakRequest({ input: "y" }))
   assert.equal(calls.filter((c) => c.url.endsWith("/v1/tts-models")).length, 1)
-  // switch off: no catalog read at all
-  const off = await wired(catalogMock)
-  await off.fetch(speakRequest({ input: "x" }))
-  assert.deepEqual(off.calls.map((c) => c.url), ["https://tts-rt.soniox.com/tts"])
+
+  // switch off, cold cache: one request, the audio's, and nothing else.
+  // A bad request then reaches Soniox neither (the test below holds it to
+  // that), so the catalog isn't read for its own sake.
+  const cold = await wired(catalogMock)
+  await cold.fetch(speakRequest({ input: "x" }))
+  assert.deepEqual(cold.calls.map((c) => c.url), ["https://tts-rt.soniox.com/tts"])
+
+  // switch off, and magpie has asked for the account's models (sign-in,
+  // reload, a switch change, or building an account's request): the
+  // cache is there, and the request uses what it knows without reading
+  // it again. This is the usual case: host.js asks the models hook before
+  // an account's first request. It holds the route to using the cache
+  // whatever the switches say: with them all off, a voice's letter case
+  // is matched and a speed is clamped to the model's own limits.
+  const warm = await wired(catalogMock)
+  // host.js asks with the account as an object: { auth: authCopy(k) }
+  await warm.p.provider.models({}, { auth: await warm.auth() })
+  warm.calls.length = 0
+  const out = await warm.fetch(speakRequest({ input: "x", voice: "daniel", speed: 5 }))
+  assert.equal(out.status, 200)
+  assert.deepEqual(warm.calls.map((c) => c.url), ["https://tts-rt.soniox.com/tts"], "the cache is used, not read again")
+  assert.equal(JSON.parse(warm.calls[0].body).voice, "Daniel")
+  assert.equal(JSON.parse(warm.calls[0].body).speed, 1.3)
 })
 
 // ---- speech to text ----------------------------------------------------------
@@ -1406,6 +1462,15 @@ test("model id resolvers", () => {
   assert.equal(I.sttModelOf("stt-rt-v6", o), "stt-async-v6")
   assert.equal(I.sttModelOf("whisper-1", o), "stt-async-v6")
   assert.equal(I.sttModelOf("gpt-4o-transcribe", o), "stt-async-v6")
+  // a dated model keeps its whole id
+  assert.equal(I.sttModelOf("soniox-transcribe-v6-2026-02-01", o), "stt-async-v6-2026-02-01")
+  assert.equal(I.sttModelOf("stt-async-v6-2026-02-01", o), "stt-async-v6-2026-02-01")
+  // what isn't a model id is not sent to Soniox as one
+  assert.equal(I.sttModelOf("soniox-transcribe-stt-async-../../x", o), "stt-async-v6")
+  assert.equal(I.sttModelOf("soniox-transcribe-v6/../v5", o), "stt-async-v6")
+  assert.equal(I.sttModelOf("soniox-transcribe-v6?x=1", o), "stt-async-v6")
+  assert.equal(I.sttModelOf("stt-async-v6\n", o), "stt-async-v6")
+  assert.equal(I.sttModelOf("soniox-transcribe-", o), "stt-async-v6")
 })
 
 test("cleanHints splits, trims, dedupes and caps at 100", () => {

@@ -67,10 +67,13 @@ back to the configured model.
 - `language`: ISO code; `defaultLanguage` when absent.
 - `response_format`: `mp3` (default), `wav`, `pcm` (`pcm_s16le`), `opus`,
   `aac`, `flac`, and Soniox's own names (`pcm_f32le`, `pcm_mulaw`,
-  `pcm_alaw`). `sample_rate` and `bitrate` come from options and are moved
-  to the nearest value the format takes (e.g. mp3 16–48 kHz, 32–320 kbps;
-  wav/flac/pcm no bitrate; mulaw/alaw 8 kHz only).
-- `speed`: clamped to the model's `speed_min`/`speed_max` (0.7–1.3).
+  `pcm_alaw`). A `sample_rate` or `bitrate` set in options is moved to the
+  nearest value the format takes (e.g. mp3 16–48 kHz, 32–320 kbps;
+  wav/flac/pcm no bitrate; mulaw/alaw 8 kHz only). With neither set, each
+  format's own default is sent (opus 64 kbps, mp3 and aac 128 kbps).
+- `speed`: clamped to the model's `speed_min`/`speed_max` (0.7–1.3). A
+  model that doesn't adjust its speed (`supports_speed_adjustment: false`)
+  is asked for none: the request is refused with a 400 that says so.
 - `stream_format: "sse"` is refused (Soniox returns the audio in one
   piece); omit it or use `"audio"`.
 
@@ -205,7 +208,7 @@ account from `plugin-auth.json` (`account` picks a named account such as
 ## Development
 
 ```bash
-node --test        # 53 tests, mock fetches only — no network, no real key
+node --test        # 54 tests, mock fetches only — no network, no real key
 ```
 
 MIT

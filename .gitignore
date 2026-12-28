@@ -1,0 +1,15 @@
+# dependencies
+node_modules/
+
+# logs
+*.log
+npm-debug.log*
+
+# an npm pack's tarball
+*.tgz
+
+# editors and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

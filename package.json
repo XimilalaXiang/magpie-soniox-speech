@@ -1,13 +1,14 @@
 {
   "name": "magpie-soniox-speech",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Magpie provider plugin: Soniox speech-to-text (async REST, diarization, translation) and text-to-speech as speech/transcription models, with live model list, usage card and agent tools",
   "type": "module",
   "main": "./index.mjs",
   "files": [
     "index.mjs",
     "README.md",
-    "README.zh-CN.md"
+    "README.zh-CN.md",
+    "LICENSE"
   ],
   "keywords": [
     "magpie",
@@ -23,6 +24,13 @@
     "test": "node --test"
   },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/XimilalaXiang/magpie-soniox-speech.git"
+  },
+  "bugs": {
+    "url": "https://github.com/XimilalaXiang/magpie-soniox-speech/issues"
+  },
   "magpie": {
     "name": "Soniox Speech",
     "icon": "https://soniox.com/favicon.ico",
